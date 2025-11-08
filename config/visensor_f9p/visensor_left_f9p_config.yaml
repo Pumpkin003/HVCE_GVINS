@@ -3,7 +3,8 @@
 #common parameters
 imu_topic: "/imu0"
 image_topic: "/cam1/image_raw"
-output_dir: "~/output/"
+# output_dir: "~/output/"
+output_dir: "/root/catkin_ws/src/GVINS/output/"
 
 #camera calibration 
 model_type: MEI

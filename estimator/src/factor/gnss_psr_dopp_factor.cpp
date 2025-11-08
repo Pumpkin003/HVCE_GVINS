@@ -84,7 +84,8 @@ bool GnssPsrDoppFactor::Evaluate(double const *const *parameters, double *residu
     }
     double sin_el = sin(azel[1]);
     double sin_el_2 = sin_el*sin_el;
-    double pr_weight = sin_el_2 / pr_uura * relative_sqrt_info;
+    // double pr_weight = sin_el_2 / pr_uura * relative_sqrt_info;
+    double pr_weight = sin_el_2 / pr_uura ;
     double dp_weight = sin_el_2 / dp_uura * relative_sqrt_info * PSR_TO_DOPP_RATIO;
 
     Eigen::Vector3d rcv2sat_ecef = sv_pos - P_ecef;

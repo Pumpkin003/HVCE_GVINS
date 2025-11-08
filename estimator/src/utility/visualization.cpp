@@ -137,7 +137,7 @@ void pubOdometry(const Estimator &estimator, const std_msgs::Header &header)
         odometry.twist.twist.linear.x = estimator.Vs[WINDOW_SIZE].x();
         odometry.twist.twist.linear.y = estimator.Vs[WINDOW_SIZE].y();
         odometry.twist.twist.linear.z = estimator.Vs[WINDOW_SIZE].z();
-        pub_odometry.publish(odometry);
+        pub_odometry.publish(odometry);//发布里程计数据
 
         geometry_msgs::PoseStamped pose_stamped;
         pose_stamped.header = header;
@@ -146,27 +146,39 @@ void pubOdometry(const Estimator &estimator, const std_msgs::Header &header)
         path.header = header;
         path.header.frame_id = "world";
         path.poses.push_back(pose_stamped);
-        pub_path.publish(path);
+        pub_path.publish(path);//发布轨迹数据
 
         // write result to file
         ofstream foutC(VINS_RESULT_PATH, ios::app);
+        // foutC.setf(ios::fixed, ios::floatfield);
+        // foutC.precision(0);
+        // foutC << header.stamp.toSec() * 1e9 << ",";
+        // foutC.precision(5);
+        // foutC << estimator.Ps[WINDOW_SIZE].x() << ","
+        //       << estimator.Ps[WINDOW_SIZE].y() << ","
+        //       << estimator.Ps[WINDOW_SIZE].z() << ","
+        //       << tmp_Q.w() << ","
+        //       << tmp_Q.x() << ","
+        //       << tmp_Q.y() << ","
+        //       << tmp_Q.z() << ","
+        //       << estimator.Vs[WINDOW_SIZE].x() << ","
+        //       << estimator.Vs[WINDOW_SIZE].y() << ","
+        //       << estimator.Vs[WINDOW_SIZE].z() << "," << endl;
         foutC.setf(ios::fixed, ios::floatfield);
-        foutC.precision(0);
-        foutC << header.stamp.toSec() * 1e9 << ",";
-        foutC.precision(5);
-        foutC << estimator.Ps[WINDOW_SIZE].x() << ","
-              << estimator.Ps[WINDOW_SIZE].y() << ","
-              << estimator.Ps[WINDOW_SIZE].z() << ","
-              << tmp_Q.w() << ","
-              << tmp_Q.x() << ","
-              << tmp_Q.y() << ","
-              << tmp_Q.z() << ","
-              << estimator.Vs[WINDOW_SIZE].x() << ","
-              << estimator.Vs[WINDOW_SIZE].y() << ","
-              << estimator.Vs[WINDOW_SIZE].z() << "," << endl;
+	    foutC.precision(9);
+	    foutC << header.stamp.toSec()+ 
+        estimator.diff_t_gnss_local << " ";
+	    foutC.precision(5);
+	    foutC << estimator.Ps[WINDOW_SIZE].x() << " "
+	          << estimator.Ps[WINDOW_SIZE].y() << " "
+	          << estimator.Ps[WINDOW_SIZE].z() << " "
+	          << tmp_Q.x() << " "
+	          << tmp_Q.y() << " "
+	          << tmp_Q.z() << " "
+	          << tmp_Q.w() << endl;
         foutC.close();
 
-        pubGnssResult(estimator, header);
+        pubGnssResult(estimator, header);//发布GNSS数据
     }
 }
 
@@ -206,7 +218,8 @@ void pubGnssResult(const Estimator &estimator, const std_msgs::Header &header)
     Eigen::Matrix3d R_w_sensor = estimator.Rs[WINDOW_SIZE] * estimator.ric[0] * R_s_c.transpose();
     Eigen::Quaterniond enu_ori(estimator.R_enu_local * R_w_sensor);
     enu_pose_msg.header.stamp = header.stamp;
-    enu_pose_msg.header.frame_id = "world";     // "enu" will more meaningful, but for viz
+    enu_pose_msg.header.frame_id = "enu";     // "enu" will more meaningful, but for viz
+    //enu_pose_msg.header.frame_id = "world";     // "enu" will more meaningful, but for viz
     enu_pose_msg.pose.position.x = estimator.enu_pos.x();
     enu_pose_msg.pose.position.y = estimator.enu_pos.y();
     enu_pose_msg.pose.position.z = estimator.enu_pos.z();
@@ -237,32 +250,45 @@ void pubGnssResult(const Estimator &estimator, const std_msgs::Header &header)
     // write GNSS result to file
     ofstream gnss_output(GNSS_RESULT_PATH, ios::app);
     gnss_output.setf(ios::fixed, ios::floatfield);
-    gnss_output.precision(0);
-    gnss_output << header.stamp.toSec() * 1e9 << ',';
-    gnss_output << gnss_ts * 1e9 << ',';
-    gnss_output.precision(5);
-    gnss_output << estimator.ecef_pos(0) << ','
-                << estimator.ecef_pos(1) << ','
-                << estimator.ecef_pos(2) << ','
-                << estimator.yaw_enu_local << ','
-                << estimator.para_rcv_dt[(WINDOW_SIZE)*4+0] << ','
-                << estimator.para_rcv_dt[(WINDOW_SIZE)*4+1] << ','
-                << estimator.para_rcv_dt[(WINDOW_SIZE)*4+2] << ','
-                << estimator.para_rcv_dt[(WINDOW_SIZE)*4+3] << ','
-                << estimator.para_rcv_ddt[WINDOW_SIZE] << ','
-                << estimator.anc_ecef(0) << ','
-                << estimator.anc_ecef(1) << ','
-                << estimator.anc_ecef(2) << '\n';
+    // gnss_output.precision(0);
+    // gnss_output << header.stamp.toSec() * 1e9 << ',';
+    // gnss_output << gnss_ts * 1e9 << ',';
+    // gnss_output.precision(5);
+    // gnss_output << estimator.ecef_pos(0) << ','
+    //             << estimator.ecef_pos(1) << ','
+    //             << estimator.ecef_pos(2) << ','
+    //             << estimator.yaw_enu_local << ','
+    //             << estimator.para_rcv_dt[(WINDOW_SIZE)*4+0] << ','
+    //             << estimator.para_rcv_dt[(WINDOW_SIZE)*4+1] << ','
+    //             << estimator.para_rcv_dt[(WINDOW_SIZE)*4+2] << ','
+    //             << estimator.para_rcv_dt[(WINDOW_SIZE)*4+3] << ','
+    //             << estimator.para_rcv_ddt[WINDOW_SIZE] << ','
+    //             << estimator.anc_ecef(0) << ','
+    //             << estimator.anc_ecef(1) << ','
+    //             << estimator.anc_ecef(2) << '\n';
+    gnss_output.precision(9);
+	gnss_output << gnss_ts << " ";
+	gnss_output.precision(5);
+    Quaterniond tmp_Q;
+    tmp_Q = Quaterniond(estimator.Rs[WINDOW_SIZE]);
+	gnss_output << estimator.ecef_pos(0) << ' '
+                << estimator.ecef_pos(1) << ' '
+                << estimator.ecef_pos(2) << ' '
+	            << tmp_Q.x() << " "
+	            << tmp_Q.y() << " "
+	            << tmp_Q.z() << " "
+	            << tmp_Q.w() << endl;  
     gnss_output.close();
 }
 
+//发布特征点的位置
 void pubKeyPoses(const Estimator &estimator, const std_msgs::Header &header)
 {
     if (estimator.key_poses.size() == 0)
         return;
     visualization_msgs::Marker key_poses;
     key_poses.header = header;
-    key_poses.header.frame_id = "world";
+    key_poses.header.frame_id = "world";//表示坐标系为局部世界坐标系
     key_poses.ns = "key_poses";
     key_poses.type = visualization_msgs::Marker::SPHERE_LIST;
     key_poses.action = visualization_msgs::Marker::ADD;
