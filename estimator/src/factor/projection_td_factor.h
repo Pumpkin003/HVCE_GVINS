@@ -21,5 +21,7 @@ class ProjectionTdFactor : public ceres::SizedCostFunction<2, 7, 7, 7, 1, 1>
     double td_i, td_j;
     Eigen::Matrix<double, 2, 3> tangent_base;
     static Eigen::Matrix2d sqrt_info;
+    //用 mutable，因为 Evaluate 是 const 函数
+    mutable Eigen::Vector2d my_residual;
     static double sum_t;
 };

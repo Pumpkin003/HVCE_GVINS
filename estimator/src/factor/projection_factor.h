@@ -17,5 +17,6 @@ class ProjectionFactor : public ceres::SizedCostFunction<2, 7, 7, 7, 1>
     Eigen::Vector3d pts_i, pts_j;
     Eigen::Matrix<double, 2, 3> tangent_base;
     static Eigen::Matrix2d sqrt_info;
-    static double sum_t;
+    mutable Eigen::Vector2d my_residual;
+    static double sum_t; 
 };

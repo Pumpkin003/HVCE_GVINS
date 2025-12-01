@@ -47,6 +47,7 @@ bool ProjectionFactor::Evaluate(double const *const *parameters, double *residua
 #endif
 
     residual = sqrt_info * residual;
+    my_residual = residual;
 
     if (jacobians)
     {
@@ -168,6 +169,7 @@ void ProjectionFactor::check(double **parameters)
     double dep_j = pts_camera_j.z();
     residual = (pts_camera_j / dep_j).head<2>() - pts_j.head<2>();
 #endif
+
     residual = sqrt_info * residual;
 
     puts("num");

@@ -1,5 +1,7 @@
 #include "gnss_psr_dopp_factor.hpp"
 
+double GnssPsrDoppFactor::relative_sqrt_info;
+
 GnssPsrDoppFactor::GnssPsrDoppFactor(const ObsPtr &_obs, const EphemBasePtr &_ephem, 
     std::vector<double> &_iono_paras, const double _ratio) 
         : obs(_obs), ephem(_ephem), iono_paras(_iono_paras), ratio(_ratio)
@@ -44,7 +46,9 @@ GnssPsrDoppFactor::GnssPsrDoppFactor(const ObsPtr &_obs, const EphemBasePtr &_ep
 
     LOG_IF(FATAL, pr_uura <= 0) << "pr_uura is " << pr_uura;
     LOG_IF(FATAL, dp_uura <= 0) << "dp_uura is " << dp_uura;
-    relative_sqrt_info = 10.0;
+
+    //考虑一下是否修改
+    // relative_sqrt_info = 10.0;
 }
 
 bool GnssPsrDoppFactor::Evaluate(double const *const *parameters, double *residuals, double **jacobians) const
@@ -84,10 +88,12 @@ bool GnssPsrDoppFactor::Evaluate(double const *const *parameters, double *residu
     }
     double sin_el = sin(azel[1]);
     double sin_el_2 = sin_el*sin_el;
-    // double pr_weight = sin_el_2 / pr_uura * relative_sqrt_info;
-    double pr_weight = sin_el_2 / pr_uura ;
+    
+    double pr_weight = sin_el_2 / pr_uura * relative_sqrt_info;
     double dp_weight = sin_el_2 / dp_uura * relative_sqrt_info * PSR_TO_DOPP_RATIO;
 
+    my_dp_weight = dp_weight;
+    my_pr_weight = pr_weight;
     Eigen::Vector3d rcv2sat_ecef = sv_pos - P_ecef;
     Eigen::Vector3d rcv2sat_unit = rcv2sat_ecef.normalized();
 
@@ -103,6 +109,11 @@ bool GnssPsrDoppFactor::Evaluate(double const *const *parameters, double *residu
     const double wavelength = LIGHT_SPEED / freq;
     residuals[1] = (dopp_estimated + obs->dopp[freq_idx]*wavelength) * dp_weight;
 
+    // my_residual[0]=residuals[0];
+    // my_residual[1]=residuals[1];
+    Eigen::Map<Eigen::Vector2d> residual(residuals);
+    my_residual = residual;
+    
     if (jacobians)
     {
         // J_Pi

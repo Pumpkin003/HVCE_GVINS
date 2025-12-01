@@ -63,10 +63,14 @@ class Estimator
     void solveOdometry();
     void slideWindowNew();
     void slideWindowOld();
+    void HVCE(ceres::Problem &problem,std::vector<GnssPsrDoppFactor*> gnss_factors,
+    std::vector<ProjectionTdFactor*> vtd_factors, std::vector<ProjectionFactor*> v_factors,
+    int r_g ,int r_v);
     void optimization();
     void vector2double();
     void double2vector();
     bool failureDetection();
+
 
     enum SolverFlag
     {
@@ -78,6 +82,7 @@ class Estimator
     {
         MARGIN_OLD = 0,
         MARGIN_SECOND_NEW = 1
+        //低速运动场景下可以边缘化次新帧
     };
 
     SolverFlag solver_flag;
@@ -156,4 +161,7 @@ class Estimator
     IntegrationBase *tmp_pre_integration;
 
     bool first_optimization;
+
+
+
 };

@@ -61,8 +61,8 @@ class MarginalizationInfo
     std::unordered_map<long, int> parameter_block_idx; //local size
     std::unordered_map<long, double *> parameter_block_data;
 
-    std::vector<int> keep_block_size; //global size
-    std::vector<int> keep_block_idx;  //local size
+    std::vector<int> keep_block_size; //global size 保留参数的全局尺寸
+    std::vector<int> keep_block_idx;  //local size 保留参数的索引
     std::vector<double *> keep_block_data;
 
     Eigen::MatrixXd linearized_jacobians;

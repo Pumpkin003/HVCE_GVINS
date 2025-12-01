@@ -1,5 +1,7 @@
 #include "pose_anchor_factor.h"
 
+constexpr double PoseAnchorFactor::sqrt_info;  // 定义
+
 PoseAnchorFactor::PoseAnchorFactor(const std::vector<double> anchor_value)
 {
     for (int i = 0; i < 7; ++i)     _anchor_point(i) = anchor_value[i];

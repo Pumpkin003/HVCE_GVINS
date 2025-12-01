@@ -8,7 +8,7 @@ Estimator::Estimator(): f_manager{Rs}
     clearState();
 }
 
-void Estimator::setParameter()
+void Estimator::setParameter()//设置视觉系统的方差
 {
     for (int i = 0; i < NUM_OF_CAM; i++)
     {
@@ -18,6 +18,8 @@ void Estimator::setParameter()
     f_manager.setRic(ric);
     ProjectionFactor::sqrt_info = FOCAL_LENGTH / 1.5 * Matrix2d::Identity();
     ProjectionTdFactor::sqrt_info = FOCAL_LENGTH / 1.5 * Matrix2d::Identity();
+
+    GnssPsrDoppFactor::relative_sqrt_info = 10.0;
     td = TD;
 }
 
@@ -858,43 +860,136 @@ bool Estimator::failureDetection()
     return false;
 }
 
+
+//实现赫尔默特方差分量估计
+void Estimator::HVCE(ceres::Problem &problem,std::vector<GnssPsrDoppFactor*> gnss_factors,
+    std::vector<ProjectionTdFactor*> vtd_factors, std::vector<ProjectionFactor*> v_factors,
+    int r_g ,int r_v)
+{
+    ceres::Solver::Options options;                  // 创建Ceces求解器
+    options.linear_solver_type = ceres::DENSE_SCHUR; // 选择线性求解器
+    // options.num_threads = 2;
+    options.trust_region_strategy_type = ceres::DOGLEG; // 选择置信域策略
+    options.max_num_iterations = NUM_ITERATIONS;        // 设置最大迭代次数
+    // options.use_explicit_schur_complement = true;
+    // options.minimizer_progress_to_stdout = true;
+    options.use_nonmonotonic_steps = true; // 使用非单调步长
+    if (marginalization_flag == MARGIN_OLD)
+    {
+        options.max_solver_time_in_seconds = SOLVER_TIME * 4.0 / 5.0;
+    }
+    else
+    {
+        options.max_solver_time_in_seconds = SOLVER_TIME; // 控制求解时长
+    }
+    TicToc t_solver;
+    ceres::Solver::Summary summary;
+    ceres::Solve(options, &problem, &summary); // 运行优化
+
+    // 分组统计
+    double psr_sum = 0.0, dopp_sum = 0.0, vision_sum = 0.0;
+    int psr_count = 0, dopp_count = 0, vision_count = 0;
+
+    for (auto* f : gnss_factors) 
+    {
+        psr_sum  += f->my_residual[0] * f->my_residual[0];
+        dopp_sum += f->my_residual[1] * f->my_residual[1];
+        psr_count++;
+        dopp_count++;
+    }
+
+    if(ESTIMATE_TD)
+    {
+        for (auto* f : vtd_factors) 
+        {
+            vision_sum += f->my_residual[0]*f->my_residual[0]+f->my_residual[1]*f->my_residual[1]; // 两维一起
+            //  vision_sum += f->my_residual.squaredNorm(); // 两维一起
+            vision_count += 2; // 每个视觉因子贡献两个观测
+        }
+    }
+    else
+    {
+        for (auto* f : v_factors) 
+        {
+            vision_sum += f->my_residual[0]*f->my_residual[0]+f->my_residual[1]*f->my_residual[1]; // 两维一起
+            vision_count += 2; // 每个视觉因子贡献两个观测
+        }
+    }
+
+    // 方差分量估计
+    // double sigma2_psr = psr_sum / (psr_count-r_g);
+    // double sigma2_dopp = dopp_sum / (dopp_count-r_g);
+    int n_g = (psr_count+dopp_count-r_g);
+    int n_v =  (vision_count-r_v);
+    if (n_g < 0 || n_v < 0)
+    return;
+    double sigma2_gnss = (psr_sum + 25 * dopp_sum)/n_g;
+    double sigma2_vision = vision_sum /n_v;
+
+    double rou = (*gnss_factors->my_pr_weight)/ProjectionFactor::sqrt_info;
+    std::cout << "HVCE估计前的权比:(GNSS/Camera)" << rou << std::endl;
+
+    ProjectionFactor::sqrt_info =  (FOCAL_LENGTH / 1.5) * std::sqrt(sigma2_gnss / sigma2_vision) * Matrix2d::Identity();
+    ProjectionTdFactor::sqrt_info =  (FOCAL_LENGTH / 1.5) * std::sqrt(sigma2_gnss / sigma2_vision) * Matrix2d::Identity();
+    // GnssPsrDoppFactor::relative_sqrt_info = 10 / sigma2_gnss;
+
+    rou = rou = (*gnss_factors->my_pr_weight)/ProjectionFactor::sqrt_info;
+    std::cout << "HVCE更新后的权比:(GNSS/Camera)" << rou << std::endl;
+
+    // std::cout << "HVCE估计结果:" << std::endl;
+    // std::cout << "伪距方差: " << sigma2_psr << std::endl;
+    // std::cout << "多普勒方差: " << sigma2_dopp << std::endl;
+    std::cout << "GNSS方差: " << sigma2_gnss <<"   多余观测数为"<< n_g <<std::endl;
+    std::cout << "视觉方差: " << sigma2_vision <<"   多余观测数为"<< n_v << std::endl;
+}
+
 void Estimator::optimization()
 {
-    ceres::Problem problem;
-    ceres::LossFunction *loss_function;
+    
+    //分别创建保存所有GNSS因子和视觉因子的容器
+    std::vector<GnssPsrDoppFactor*> gnss_factors;
+    std::vector<ProjectionTdFactor*> vtd_factors;
+    std::vector<ProjectionFactor*> v_factors;
+    int r_g= 0 ,r_v= 0;
+    //HVCE相关参数
+
+    ceres::Problem problem;//创建优化问题
+    ceres::LossFunction *loss_function;//创建损失函数
     //loss_function = new ceres::HuberLoss(1.0);
-    loss_function = new ceres::CauchyLoss(1.0);
+    loss_function = new ceres::CauchyLoss(1.0);//选用核函数
     for (int i = 0; i < WINDOW_SIZE + 1; i++)
     {
         ceres::LocalParameterization *local_parameterization = new PoseLocalParameterization();
-        problem.AddParameterBlock(para_Pose[i], SIZE_POSE, local_parameterization);
-        problem.AddParameterBlock(para_SpeedBias[i], SIZE_SPEEDBIAS);
+        problem.AddParameterBlock(para_Pose[i], SIZE_POSE, local_parameterization);//添加位姿参数块
+        problem.AddParameterBlock(para_SpeedBias[i], SIZE_SPEEDBIAS);//添加速度和偏置参数块
     }
-    for (int i = 0; i < NUM_OF_CAM; i++)
+    for (int i = 0; i < NUM_OF_CAM; i++)//相机数目
     {
         ceres::LocalParameterization *local_parameterization = new PoseLocalParameterization();
-        problem.AddParameterBlock(para_Ex_Pose[i], SIZE_POSE, local_parameterization);
+        problem.AddParameterBlock(para_Ex_Pose[i], SIZE_POSE, local_parameterization);//添加相机外参参数块（相机相对于imu的位姿）
         if (!ESTIMATE_EXTRINSIC)
         {
             ROS_DEBUG("fix extinsic param");
-            problem.SetParameterBlockConstant(para_Ex_Pose[i]);
+            problem.SetParameterBlockConstant(para_Ex_Pose[i]);//固定相机外参
         }
         else
-            ROS_DEBUG("estimate extinsic param");
+            ROS_DEBUG("estimate extinsic param");//相机外参参与优化
     }
-    if (ESTIMATE_TD)
+  if (ESTIMATE_TD) // 配置时间戳偏移
     {
-        problem.AddParameterBlock(para_Td[0], 1);
+        problem.AddParameterBlock(para_Td[0], 1); // 若要考虑时间戳延迟，添加TD为优化参数
     }
 
     if (gnss_ready)
     {
-        problem.AddParameterBlock(para_yaw_enu_local, 1);
+        problem.AddParameterBlock(para_yaw_enu_local, 1);// 偏航角参数
+        // 计算系统的平均水平速度
         Eigen::Vector2d avg_hor_vel(0.0, 0.0);
         for (uint32_t i = 0; i <= WINDOW_SIZE; ++i)
             avg_hor_vel += Vs[i].head<2>().cwiseAbs();
         avg_hor_vel /= (WINDOW_SIZE+1);
         // cerr << "avg_hor_vel is " << avg_vel << endl;
+        // 速度激励不足时，固定偏航角
         if (avg_hor_vel.norm() < 0.3)
         {
             // std::cerr << "velocity excitation not enough, fix yaw angle.\n";
@@ -903,13 +998,15 @@ void Estimator::optimization()
 
         for (uint32_t i = 0; i <= WINDOW_SIZE; ++i)
         {
+            // 若某时刻GNSS观测数量少于10个，固定偏航角
             if (gnss_meas_buf[i].size() < 10)
                 problem.SetParameterBlockConstant(para_yaw_enu_local);
         }
         
-        problem.AddParameterBlock(para_anc_ecef, 3);
+        problem.AddParameterBlock(para_anc_ecef, 3); // 锚点坐标参数
         // problem.SetParameterBlockConstant(para_anc_ecef);
 
+        // 添加钟差因子和钟差漂移率因子。
         for (uint32_t i = 0; i <= WINDOW_SIZE; ++i)
         {
             for (uint32_t k = 0; k < 4; ++k)
@@ -921,66 +1018,79 @@ void Estimator::optimization()
     TicToc t_whole, t_prepare;
     vector2double();
 
+    // 添加先验信息(先验残差块)
     if (first_optimization)
     {
         std::vector<double> anchor_value;
         for (uint32_t k = 0; k < 7; ++k)
             anchor_value.push_back(para_Pose[0][k]);
         PoseAnchorFactor *pose_anchor_factor = new PoseAnchorFactor(anchor_value);
+        // 这里使用了自定义的残差计算函数
         problem.AddResidualBlock(pose_anchor_factor, NULL, para_Pose[0]);
+        // 添加残差块，残差模型为刚才自定义的残差，待优化量为第一帧的位置和姿态
         first_optimization = false;
     }
 
-    if (last_marginalization_info)
+    if (last_marginalization_info)//保留上一次边缘化过程的先验信息
     {
-        // construct new marginlization_factor
+        // 创建新的边缘化因子
         MarginalizationFactor *marginalization_factor = new MarginalizationFactor(last_marginalization_info);
         problem.AddResidualBlock(marginalization_factor, NULL,
                                  last_marginalization_parameter_blocks);
-    }
+    }// 添加边缘化残差
 
     for (int i = 0; i < WINDOW_SIZE; i++)
     {
         int j = i + 1;
-        if (pre_integrations[j]->sum_dt > 10.0)
+        if (pre_integrations[j]->sum_dt > 10.0)// 检查预积分结果是否有效
             continue;
         IMUFactor* imu_factor = new IMUFactor(pre_integrations[j]);
         problem.AddResidualBlock(imu_factor, NULL, para_Pose[i], para_SpeedBias[i], para_Pose[j], para_SpeedBias[j]);
-    }
+    }// 向优化问题中添加IMU因子
 
     if (gnss_ready)
     {
-        for(int i = 0; i <= WINDOW_SIZE; ++i)
+        for(int i = 0; i <= WINDOW_SIZE; ++i)// 逐帧处理GNSS观测数据
         {
             // cerr << "size of gnss_meas_buf[" << i << "] is " << gnss_meas_buf[i].size() << endl;
+            // 取出当前帧的观测数据
             const std::vector<ObsPtr> &curr_obs = gnss_meas_buf[i];
             const std::vector<EphemBasePtr> &curr_ephem = gnss_ephem_buf[i];
 
-            for (uint32_t j = 0; j < curr_obs.size(); ++j)
+            for (uint32_t j = 0; j < curr_obs.size(); ++j)// 遍历观测数据
             {
-                const uint32_t sys = satsys(curr_obs[j]->sat, NULL);
-                const uint32_t sys_idx = gnss_comm::sys2idx.at(sys);
+                const uint32_t sys = satsys(curr_obs[j]->sat, NULL); // 获取该观测值卫星的系统
+                const uint32_t sys_idx = gnss_comm::sys2idx.at(sys); // 转换为系统编号
 
-                int lower_idx = -1;
+               int lower_idx = -1;
+                // GNSS时间转化为秒后减去和本地时间的差值
                 const double obs_local_ts = time2sec(curr_obs[j]->time) - diff_t_gnss_local;
+                // 判断当前帧时间戳和GNSS观测时间的关系，若当前帧时间戳比较靠后，则取前一帧
                 if (Headers[i].stamp.toSec() > obs_local_ts)
-                    lower_idx = (i==0? 0 : i-1);
+                    lower_idx = (i == 0 ? 0 : i - 1);
+                // 观测时间在当前或后续帧
                 else
                     lower_idx = (i==WINDOW_SIZE? WINDOW_SIZE-1 : i);
-                const double lower_ts = Headers[lower_idx].stamp.toSec();
-                const double upper_ts = Headers[lower_idx+1].stamp.toSec();
+                const double lower_ts = Headers[lower_idx].stamp.toSec();     // 匹配的较早帧的时间戳
+                const double upper_ts = Headers[lower_idx + 1].stamp.toSec(); // 匹配的较晚帧的时间戳
 
                 const double ts_ratio = (upper_ts-obs_local_ts) / (upper_ts-lower_ts);
+   
                 GnssPsrDoppFactor *gnss_factor = new GnssPsrDoppFactor(curr_obs[j], 
                     curr_ephem[j], latest_gnss_iono_params, ts_ratio);
+                
+                gnss_factors.push_back(gnss_factor);//存入因子
+
                 problem.AddResidualBlock(gnss_factor, NULL, para_Pose[lower_idx], 
                     para_SpeedBias[lower_idx], para_Pose[lower_idx+1], para_SpeedBias[lower_idx+1],
                     para_rcv_dt+i*4+sys_idx, para_rcv_ddt+i, para_yaw_enu_local, para_anc_ecef);
+              // 添加多普勒残差和伪距残差
             }
         }
+        r_g = (SIZE_POSE + SIZE_SPEEDBIAS )* WINDOW_SIZE+ SIZE_POSE + SIZE_SPEEDBIAS + 4 + 1 + 1 + 3;
 
         // build relationship between rcv_dt and rcv_ddt
-        for (size_t k = 0; k < 4; ++k)
+        for (size_t k = 0; k < 4; ++k)//遍历每个卫星系统
         {
             for (uint32_t i = 0; i < WINDOW_SIZE; ++i)
             {
@@ -988,10 +1098,10 @@ void Estimator::optimization()
                 DtDdtFactor *dt_ddt_factor = new DtDdtFactor(gnss_dt);
                 problem.AddResidualBlock(dt_ddt_factor, NULL, para_rcv_dt+i*4+k, 
                     para_rcv_dt+(i+1)*4+k, para_rcv_ddt+i, para_rcv_ddt+i+1);
-            }
+            }//添加钟差残差因子
         }
 
-        // add rcv_ddt smooth factor
+        // 添加钟差漂移率因子
         for (int i = 0; i < WINDOW_SIZE; ++i)
         {
             DdtSmoothFactor *ddt_smooth_factor = new DdtSmoothFactor(GNSS_DDT_WEIGHT);
@@ -999,21 +1109,24 @@ void Estimator::optimization()
         }
     }
 
-    int f_m_cnt = 0;
-    int feature_index = -1;
-    for (auto &it_per_id : f_manager.feature)
+    // 视觉因子
+    int f_m_cnt = 0;                          // 特征点投影的计数
+    int feature_index = -1;                   // 特征点的索引
+    for (auto &it_per_id : f_manager.feature) // 遍历所有的特征点
     {
         it_per_id.used_num = it_per_id.feature_per_frame.size();
         if (!(it_per_id.used_num >= 2 && it_per_id.start_frame < WINDOW_SIZE - 2))
             continue;
- 
+        /*如果特征点在至少两帧中被使用，并且起始帧索引小于WINDOW_SIZE-2，则继续处理；
+        若不满足要求，则将特征点过滤掉
+        */
         ++feature_index;
 
-        int imu_i = it_per_id.start_frame, imu_j = imu_i - 1;
-        
-        Vector3d pts_i = it_per_id.feature_per_frame[0].point;
+        int imu_i = it_per_id.start_frame, imu_j = imu_i - 1; // 特征点起始的IMU帧的索引及上一帧的索引
 
-        for (auto &it_per_frame : it_per_id.feature_per_frame)
+        Vector3d pts_i = it_per_id.feature_per_frame[0].point; // 特征点在起始帧的位置
+
+        for (auto &it_per_frame : it_per_id.feature_per_frame) // i为起始帧，j为当前帧
         {
             imu_j++;
             if (imu_i == imu_j)
@@ -1021,58 +1134,81 @@ void Estimator::optimization()
                 continue;
             }
             Vector3d pts_j = it_per_frame.point;
-            if (ESTIMATE_TD)
+            if (ESTIMATE_TD) // 考虑时间延迟
             {
-                    ProjectionTdFactor *f_td = new ProjectionTdFactor(pts_i, pts_j, 
-                        it_per_id.feature_per_frame[0].velocity, it_per_frame.velocity,
-                        it_per_id.feature_per_frame[0].cur_td, it_per_frame.cur_td);
-                    problem.AddResidualBlock(f_td, loss_function, para_Pose[imu_i], para_Pose[imu_j], para_Ex_Pose[0], para_Feature[feature_index], para_Td[0]);
+                ProjectionTdFactor *f_td = new ProjectionTdFactor(pts_i, pts_j,
+                                                                  it_per_id.feature_per_frame[0].velocity, it_per_frame.velocity,
+                                                                  it_per_id.feature_per_frame[0].cur_td, it_per_frame.cur_td);
+                problem.AddResidualBlock(f_td, loss_function, para_Pose[imu_i], para_Pose[imu_j], para_Ex_Pose[0], para_Feature[feature_index], para_Td[0]);
+
+                vtd_factors.push_back(f_td);
             }
-            else
+            else // 不考虑时间延迟
             {
                 ProjectionFactor *f = new ProjectionFactor(pts_i, pts_j);
                 problem.AddResidualBlock(f, loss_function, para_Pose[imu_i], para_Pose[imu_j], para_Ex_Pose[0], para_Feature[feature_index]);
+
+                v_factors.push_back(f);
             }
             f_m_cnt++;
+        }
+        if (ESTIMATE_TD) // 考虑时间延迟
+        {
+            r_v = SIZE_POSE*WINDOW_SIZE + SIZE_POSE + SIZE_POSE + f_m_cnt + 1;
+        }
+        else
+        {
+            r_v = SIZE_POSE*WINDOW_SIZE+ SIZE_POSE + SIZE_POSE + f_m_cnt;
         }
     }
 
     ROS_DEBUG("visual measurement count: %d", f_m_cnt);
     ROS_DEBUG("prepare for ceres: %f", t_prepare.toc());
 
-    ceres::Solver::Options options;
-    options.linear_solver_type = ceres::DENSE_SCHUR;
-    //options.num_threads = 2;
-    options.trust_region_strategy_type = ceres::DOGLEG;
-    options.max_num_iterations = NUM_ITERATIONS;
-    //options.use_explicit_schur_complement = true;
-    // options.minimizer_progress_to_stdout = true;
-    options.use_nonmonotonic_steps = true;
+    // // 进行赫尔默特方差协方差分量估计
+    if(gnss_ready)
+    {
+        ProjectionFactor::sqrt_info = FOCAL_LENGTH / 1.5 * Matrix2d::Identity();
+        ProjectionTdFactor::sqrt_info = FOCAL_LENGTH / 1.5 * Matrix2d::Identity();
+        HVCE(problem,gnss_factors,vtd_factors,v_factors,r_g,r_v);
+    }
+
+    ceres::Solver::Options options;                  // 创建Ceces求解器
+    options.linear_solver_type = ceres::DENSE_SCHUR; // 选择线性求解器
+    // options.num_threads = 2;
+    options.trust_region_strategy_type = ceres::DOGLEG; // 选择置信域策略
+    options.max_num_iterations = NUM_ITERATIONS;        // 设置最大迭代次数
+    // options.use_explicit_schur_complement = true;
+    //  options.minimizer_progress_to_stdout = true;
+    options.use_nonmonotonic_steps = true; // 使用非单调步长
     if (marginalization_flag == MARGIN_OLD)
         options.max_solver_time_in_seconds = SOLVER_TIME * 4.0 / 5.0;
     else
-        options.max_solver_time_in_seconds = SOLVER_TIME;
+        options.max_solver_time_in_seconds = SOLVER_TIME; // 控制求解时长
     TicToc t_solver;
     ceres::Solver::Summary summary;
-    ceres::Solve(options, &problem, &summary);
+    ceres::Solve(options, &problem, &summary); // 运行优化
     // cout << summary.BriefReport() << endl;
     // cout << summary.FullReport() << endl;
     ROS_DEBUG("Iterations : %d", static_cast<int>(summary.iterations.size()));
     ROS_DEBUG("solver costs: %f", t_solver.toc());
 
-    while(para_yaw_enu_local[0] > M_PI)   para_yaw_enu_local[0] -= 2.0*M_PI;
-    while(para_yaw_enu_local[0] < -M_PI)  para_yaw_enu_local[0] += 2.0*M_PI;
+    // 对航向角进行归一化
+    while (para_yaw_enu_local[0] > M_PI)
+        para_yaw_enu_local[0] -= 2.0 * M_PI;
+    while (para_yaw_enu_local[0] < -M_PI)
+        para_yaw_enu_local[0] += 2.0 * M_PI;
     // std::cout << "yaw is " << para_yaw_enu_local[0]*180/M_PI << std::endl;
 
     double2vector();
 
     TicToc t_whole_marginalization;
-    if (marginalization_flag == MARGIN_OLD)
+    if (marginalization_flag == MARGIN_OLD) // 如果边缘化最老的帧
     {
         MarginalizationInfo *marginalization_info = new MarginalizationInfo();
         vector2double();
 
-        if (last_marginalization_info)
+        if (last_marginalization_info) // 检查是否有上一次的边缘化信息
         {
             vector<int> drop_set;
             for (int i = 0; i < static_cast<int>(last_marginalization_parameter_blocks.size()); i++)
@@ -1080,58 +1216,64 @@ void Estimator::optimization()
                 if (last_marginalization_parameter_blocks[i] == para_Pose[0] ||
                     last_marginalization_parameter_blocks[i] == para_SpeedBias[0])
                     drop_set.push_back(i);
-            }
-            // construct new marginlization_factor
+            } // 如果para_Pose[0](滑窗中最老帧的位置)或para_SpeedBias[0](最老帧的速度&偏置)出现在上次的优化变量中，则记录索引i并添加到drop_set
+            
+            // 构造新的边缘化因子
             MarginalizationFactor *marginalization_factor = new MarginalizationFactor(
                 last_marginalization_info);
+            // 构建残差块
             ResidualBlockInfo *residual_block_info = new ResidualBlockInfo(
                 marginalization_factor, NULL, last_marginalization_parameter_blocks, drop_set);
             marginalization_info->addResidualBlockInfo(residual_block_info);
         }
-        else
+        else // 用PoseAnchorFactor约束para_Pose[0]，防止漂移
         {
             std::vector<double> anchor_value;
             for (uint32_t k = 0; k < 7; ++k)
                 anchor_value.push_back(para_Pose[0][k]);
             PoseAnchorFactor *pose_anchor_factor = new PoseAnchorFactor(anchor_value);
-            ResidualBlockInfo *residual_block_info = new ResidualBlockInfo(pose_anchor_factor, 
-                NULL, vector<double *>{para_Pose[0]}, vector<int>{0});
+            ResidualBlockInfo *residual_block_info = new ResidualBlockInfo(pose_anchor_factor,
+                                                                           NULL, vector<double *>{para_Pose[0]}, vector<int>{0});
             marginalization_info->addResidualBlockInfo(residual_block_info);
         }
 
-        {
+        { // 添加 IMU 预积分因子的残差块
             if (pre_integrations[1]->sum_dt < 10.0)
             {
-                IMUFactor* imu_factor = new IMUFactor(pre_integrations[1]);
+                IMUFactor *imu_factor = new IMUFactor(pre_integrations[1]);
                 ResidualBlockInfo *residual_block_info = new ResidualBlockInfo(imu_factor, NULL,
-                                                                           vector<double *>{para_Pose[0], para_SpeedBias[0], para_Pose[1], para_SpeedBias[1]},
-                                                                           vector<int>{0, 1});
+                                                                               vector<double *>{para_Pose[0], para_SpeedBias[0], para_Pose[1], para_SpeedBias[1]},
+                                                                               vector<int>{0, 1});
                 marginalization_info->addResidualBlockInfo(residual_block_info);
             }
         }
 
-        if (gnss_ready)
+        if (gnss_ready) // 利用GNSS伪距和多普勒观测构造优化因子，并添加到边缘化信息中
         {
-            for (uint32_t j = 0; j < gnss_meas_buf[0].size(); ++j)
+            for (uint32_t j = 0; j < gnss_meas_buf[0].size(); ++j)// 遍历GNSS观测数据
             {
                 const uint32_t sys = satsys(gnss_meas_buf[0][j]->sat, NULL);
-                const uint32_t sys_idx = gnss_comm::sys2idx.at(sys);
-
+                const uint32_t sys_idx = gnss_comm::sys2idx.at(sys);// 获取卫星所处的星座编号
+                
+                // 计算GNSS观测值的时间戳，并归一化到滑窗时间范围内
                 const double obs_local_ts = time2sec(gnss_meas_buf[0][j]->time) - diff_t_gnss_local;
                 const double lower_ts = Headers[0].stamp.toSec();
                 const double upper_ts = Headers[1].stamp.toSec();
                 const double ts_ratio = (upper_ts-obs_local_ts) / (upper_ts-lower_ts);
-
+                // 创建GNSS伪距、多普勒因子
                 GnssPsrDoppFactor *gnss_factor = new GnssPsrDoppFactor(gnss_meas_buf[0][j], 
                     gnss_ephem_buf[0][j], latest_gnss_iono_params, ts_ratio);
+                // 优化变量的索引
                 ResidualBlockInfo *psr_dopp_residual_block_info = new ResidualBlockInfo(gnss_factor, NULL,
                     vector<double *>{para_Pose[0], para_SpeedBias[0], para_Pose[1], 
                         para_SpeedBias[1],para_rcv_dt+sys_idx, para_rcv_ddt, 
                         para_yaw_enu_local, para_anc_ecef},
                     vector<int>{0, 1, 4, 5});
+
                 marginalization_info->addResidualBlockInfo(psr_dopp_residual_block_info);
             }
 
+            //添加钟差因子
             const double gnss_dt = Headers[1].stamp.toSec() - Headers[0].stamp.toSec();
             for (size_t k = 0; k < 4; ++k)
             {
@@ -1149,11 +1291,13 @@ void Estimator::optimization()
             marginalization_info->addResidualBlockInfo(ddt_smooth_residual_block_info);
         }
 
+        // 视觉信息加入边缘化
         {
             int feature_index = -1;
             for (auto &it_per_id : f_manager.feature)
             {
                 it_per_id.used_num = it_per_id.feature_per_frame.size();
+                // 对特征点进行过滤
                 if (!(it_per_id.used_num >= 2 && it_per_id.start_frame < WINDOW_SIZE - 2))
                     continue;
 
@@ -1174,37 +1318,39 @@ void Estimator::optimization()
                     Vector3d pts_j = it_per_frame.point;
                     if (ESTIMATE_TD)
                     {
-                        ProjectionTdFactor *f_td = new ProjectionTdFactor(pts_i, pts_j, 
-                            it_per_id.feature_per_frame[0].velocity, it_per_frame.velocity,
-                            it_per_id.feature_per_frame[0].cur_td, it_per_frame.cur_td);
-                        ResidualBlockInfo *residual_block_info = new ResidualBlockInfo(f_td, 
-                            loss_function, vector<double *>{para_Pose[imu_i], para_Pose[imu_j], 
-                                para_Ex_Pose[0], para_Feature[feature_index], para_Td[0]},
-                            vector<int>{0, 3});
+                        ProjectionTdFactor *f_td = new ProjectionTdFactor(pts_i, pts_j,
+                                                                          it_per_id.feature_per_frame[0].velocity, it_per_frame.velocity,
+                                                                          it_per_id.feature_per_frame[0].cur_td, it_per_frame.cur_td);
+                        ResidualBlockInfo *residual_block_info = new ResidualBlockInfo(f_td,
+                                                                                       loss_function, vector<double *>{para_Pose[imu_i], para_Pose[imu_j], para_Ex_Pose[0], para_Feature[feature_index], para_Td[0]},
+                                                                                       vector<int>{0, 3});
                         marginalization_info->addResidualBlockInfo(residual_block_info);
                     }
                     else
                     {
                         ProjectionFactor *f = new ProjectionFactor(pts_i, pts_j);
-                        ResidualBlockInfo *residual_block_info = new ResidualBlockInfo(f, 
-                            loss_function, vector<double *>{para_Pose[imu_i], para_Pose[imu_j], 
-                                para_Ex_Pose[0], para_Feature[feature_index]},
-                            vector<int>{0, 3});
+                        ResidualBlockInfo *residual_block_info = new ResidualBlockInfo(f,
+                                                                                       loss_function, vector<double *>{para_Pose[imu_i], para_Pose[imu_j], para_Ex_Pose[0], para_Feature[feature_index]},
+                                                                                       vector<int>{0, 3});
                         marginalization_info->addResidualBlockInfo(residual_block_info);
                     }
                 }
             }
         }
 
+       // 执行前边缘化
         TicToc t_pre_margin;
         marginalization_info->preMarginalize();
         ROS_DEBUG("pre marginalization %f ms", t_pre_margin.toc());
-        
+
+        // 执行边缘化并计时
         TicToc t_margin;
         marginalization_info->marginalize();
         ROS_DEBUG("marginalization %f ms", t_margin.toc());
 
+        // 记录参数地址映射
         std::unordered_map<long, double *> addr_shift;
+        // 维护滑窗的参数地址映射
         for (int i = 1; i <= WINDOW_SIZE; i++)
         {
             addr_shift[reinterpret_cast<long>(para_Pose[i])] = para_Pose[i - 1];
@@ -1213,23 +1359,28 @@ void Estimator::optimization()
                 addr_shift[reinterpret_cast<long>(para_rcv_dt+i*4+k)] = para_rcv_dt+(i-1)*4+k;
             addr_shift[reinterpret_cast<long>(para_rcv_ddt+i)] = para_rcv_ddt+i-1;
         }
+        // 维护相机外参
         for (int i = 0; i < NUM_OF_CAM; i++)
             addr_shift[reinterpret_cast<long>(para_Ex_Pose[i])] = para_Ex_Pose[i];
+        // 处理时延参数
         if (ESTIMATE_TD)
         {
             addr_shift[reinterpret_cast<long>(para_Td[0])] = para_Td[0];
         }
+         // 维护偏航角及锚点
         addr_shift[reinterpret_cast<long>(para_yaw_enu_local)] = para_yaw_enu_local;
         addr_shift[reinterpret_cast<long>(para_anc_ecef)] = para_anc_ecef;
+        // 获取参数块的最新地址
         vector<double *> parameter_blocks = marginalization_info->getParameterBlocks(addr_shift);
 
+        // 维护最新的边缘化信息，并释放旧的边缘化数据，以防止内存泄漏
         if (last_marginalization_info)
             delete last_marginalization_info;
         last_marginalization_info = marginalization_info;
         last_marginalization_parameter_blocks = parameter_blocks;
         
     }
-    else
+    else // 边缘化次新帧
     {
         if (last_marginalization_info &&
             std::count(std::begin(last_marginalization_parameter_blocks), std::end(last_marginalization_parameter_blocks), para_Pose[WINDOW_SIZE - 1]))

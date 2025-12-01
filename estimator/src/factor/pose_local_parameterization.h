@@ -6,8 +6,8 @@
 
 class PoseLocalParameterization : public ceres::LocalParameterization
 {
-    virtual bool Plus(const double *x, const double *delta, double *x_plus_delta) const;
-    virtual bool ComputeJacobian(const double *x, double *jacobian) const;
+    virtual bool Plus(const double *x, const double *delta, double *x_plus_delta) const;//实现四元数的加法
+    virtual bool ComputeJacobian(const double *x, double *jacobian) const;//计算雅各比求导
     virtual int GlobalSize() const { return 7; };
     virtual int LocalSize() const { return 6; };
 };

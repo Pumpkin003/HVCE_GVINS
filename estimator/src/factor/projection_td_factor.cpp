@@ -62,7 +62,9 @@ bool ProjectionTdFactor::Evaluate(double const *const *parameters, double *resid
     residual = (pts_camera_j / dep_j).head<2>() - pts_j_td.head<2>();
 #endif
 
+    
     residual = sqrt_info * residual;
+    my_residual = residual;
 
     if (jacobians)
     {
