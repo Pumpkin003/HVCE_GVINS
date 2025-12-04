@@ -29,8 +29,8 @@ class GnssPsrDoppFactor : public ceres::SizedCostFunction<2, 7, 9, 7, 9, 1, 1, 1
         EIGEN_MAKE_ALIGNED_OPERATOR_NEW
         // 用 mutable，因为 Evaluate 是 const 函数
         mutable Eigen::Vector2d my_residual;
-        double my_pr_weight;
-        double my_dp_weight;
+        mutable double my_pr_weight;
+        mutable double my_dp_weight;
         GnssPsrDoppFactor() = delete;
         GnssPsrDoppFactor(const ObsPtr &_obs, const EphemBasePtr &_ephem, std::vector<double> &_iono_paras, 
             const double _ratio);

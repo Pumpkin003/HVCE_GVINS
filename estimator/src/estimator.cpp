@@ -18,7 +18,6 @@ void Estimator::setParameter()//设置视觉系统的方差
     f_manager.setRic(ric);
     ProjectionFactor::sqrt_info = FOCAL_LENGTH / 1.5 * Matrix2d::Identity();
     ProjectionTdFactor::sqrt_info = FOCAL_LENGTH / 1.5 * Matrix2d::Identity();
-
     GnssPsrDoppFactor::relative_sqrt_info = 10.0;
     td = TD;
 }
@@ -926,15 +925,18 @@ void Estimator::HVCE(ceres::Problem &problem,std::vector<GnssPsrDoppFactor*> gns
     double sigma2_gnss = (psr_sum + 25 * dopp_sum)/n_g;
     double sigma2_vision = vision_sum /n_v;
 
-    double rou = (*gnss_factors->my_pr_weight)/ProjectionFactor::sqrt_info;
+    double rou = (gnss_factors[0]->my_pr_weight)/(FOCAL_LENGTH / 1.5);
+    std::cout << "GNSS伪距精度:" << 1 / (gnss_factors[0]->my_pr_weight) << std::endl;
+    std::cout << "Camera精度:" << 1 / (FOCAL_LENGTH / 1.5) << std::endl;
     std::cout << "HVCE估计前的权比:(GNSS/Camera)" << rou << std::endl;
 
-    ProjectionFactor::sqrt_info =  (FOCAL_LENGTH / 1.5) * std::sqrt(sigma2_gnss / sigma2_vision) * Matrix2d::Identity();
-    ProjectionTdFactor::sqrt_info =  (FOCAL_LENGTH / 1.5) * std::sqrt(sigma2_gnss / sigma2_vision) * Matrix2d::Identity();
-    // GnssPsrDoppFactor::relative_sqrt_info = 10 / sigma2_gnss;
+    // ProjectionFactor::sqrt_info =  (FOCAL_LENGTH / 1.5) * std::sqrt(sigma2_gnss / sigma2_vision) * Matrix2d::Identity();
+    // ProjectionTdFactor::sqrt_info =  (FOCAL_LENGTH / 1.5) * std::sqrt(sigma2_gnss / sigma2_vision) * Matrix2d::Identity();
+    GnssPsrDoppFactor::relative_sqrt_info = 10 * std::sqrt(sigma2_vision / sigma2_gnss) ;
 
-    rou = rou = (*gnss_factors->my_pr_weight)/ProjectionFactor::sqrt_info;
+    rou = (gnss_factors[0]->my_pr_weight)/(FOCAL_LENGTH / 1.5) / std::sqrt(sigma2_gnss / sigma2_vision);
     std::cout << "HVCE更新后的权比:(GNSS/Camera)" << rou << std::endl;
+    // std::cout << "更新后Camera精度:" << 1 / (FOCAL_LENGTH / 1.5) * std::sqrt(sigma2_gnss / sigma2_vision) << std::endl;
 
     // std::cout << "HVCE估计结果:" << std::endl;
     // std::cout << "伪距方差: " << sigma2_psr << std::endl;
@@ -1170,6 +1172,7 @@ void Estimator::optimization()
     {
         ProjectionFactor::sqrt_info = FOCAL_LENGTH / 1.5 * Matrix2d::Identity();
         ProjectionTdFactor::sqrt_info = FOCAL_LENGTH / 1.5 * Matrix2d::Identity();
+        GnssPsrDoppFactor::relative_sqrt_info = 10;
         HVCE(problem,gnss_factors,vtd_factors,v_factors,r_g,r_v);
     }
 
