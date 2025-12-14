@@ -27,7 +27,10 @@ RUN   if [ "x$(nproc)" = "x1" ] ; then export USE_PROC=1 ; \
       cmake .. && make install && \
       cd ../.. && rm -rf eigen && \
       # Build and install Ceres
-      git clone https://ceres-solver.googlesource.com/ceres-solver && \
+      # 原命令（示例）：
+      #   git clone https://ceres-solver.googlesource.com/ceres-solver && \
+      # 改为：
+      git clone https://gitcode.com/gh_mirrors/ce/ceres-solver.git && \
       cd ceres-solver && \
       git checkout tags/${CERES_VERSION} && \
       mkdir build && cd build && \
@@ -38,7 +41,8 @@ RUN   if [ "x$(nproc)" = "x1" ] ; then export USE_PROC=1 ; \
       mkdir -p $CATKIN_WS/src/GVINS/ && \
       cd $CATKIN_WS/src && \
       # clone gnss_comm repo
-      git clone https://github.com/HKUST-Aerial-Robotics/gnss_comm.git
+      # git clone https://github.com/HKUST-Aerial-Robotics/gnss_comm.git
+      git clone https://gitee.com/axiomaster/gnss_comm.git
 
 # Copy the local replica of GVINS
 COPY ./ $CATKIN_WS/src/GVINS/
@@ -47,8 +51,8 @@ COPY ./ $CATKIN_WS/src/GVINS/
 
 # Build GVINS
 WORKDIR $CATKIN_WS
-ENV TERM xterm
-ENV PYTHONIOENCODING UTF-8
+ENV TERM=xterm
+ENV PYTHONIOENCODING=UTF-8
 RUN catkin config \
       --extend /opt/ros/$ROS_DISTRO \
       --cmake-args \
