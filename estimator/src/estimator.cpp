@@ -19,6 +19,7 @@ void Estimator::setParameter()//设置视觉系统的方差
     ProjectionFactor::sqrt_info = FOCAL_LENGTH / 1.5 * Matrix2d::Identity();
     ProjectionTdFactor::sqrt_info = FOCAL_LENGTH / 1.5 * Matrix2d::Identity();
     GnssPsrDoppFactor::relative_sqrt_info = 10.0;
+    GnssPsrDoppFactor::DOPP_RATIO = 50;
     td = TD;
 }
 
@@ -860,6 +861,108 @@ bool Estimator::failureDetection()
 }
 
 
+// //实现GNSS两变量分离的赫尔默特方差分量估计
+// void Estimator::HVCE(ceres::Problem &problem,std::vector<GnssPsrDoppFactor*> gnss_factors,
+//     std::vector<ProjectionTdFactor*> vtd_factors, std::vector<ProjectionFactor*> v_factors,
+//     int r_g ,int r_v)
+// {
+//     ceres::Solver::Options options;                  // 创建Ceces求解器
+//     options.linear_solver_type = ceres::DENSE_SCHUR; // 选择线性求解器
+//     // options.num_threads = 2;
+//     options.trust_region_strategy_type = ceres::DOGLEG; // 选择置信域策略
+//     options.max_num_iterations = NUM_ITERATIONS;        // 设置最大迭代次数
+//     // options.use_explicit_schur_complement = true;
+//     // options.minimizer_progress_to_stdout = true;
+//     options.use_nonmonotonic_steps = true; // 使用非单调步长
+//     options.max_num_iterations = 8;
+//     TicToc t_solver;
+//     ceres::Solver::Summary summary;
+//     int hvce_iterations = 5;
+//     for (int k = 0; k < hvce_iterations; ++k)
+//    { 
+//     ceres::Solve(options, &problem, &summary); // 运行优化
+
+//     double total_cost = 0.0;
+//     // std::vector<double> residuals;
+//     ceres::Problem::EvaluateOptions eval_opts;
+//     // 如果想省时间，可以只 Evaluate 残差，不计算雅可比(虽然ceres接口不一定支持只算残差不更雅可比，但开销主要在Evaluate函数体)
+//     problem.Evaluate(eval_opts, &total_cost, nullptr, nullptr, nullptr); 
+//     // 分组统计
+//     double psr_sum = 0.0, dopp_sum = 0.0, vision_sum = 0.0;
+//     int psr_count = 0, dopp_count = 0, vision_count = 0;
+
+//     for (auto* f : gnss_factors) 
+//     {
+//         psr_sum  += f->my_residual[0] * f->my_residual[0];
+//         dopp_sum += f->my_residual[1] * f->my_residual[1];
+//         psr_count++;
+//         dopp_count++;
+//     }
+
+//     if(ESTIMATE_TD)
+//     {
+//         for (auto* f : vtd_factors) 
+//         {
+//             vision_sum += f->my_residual[0]*f->my_residual[0]+f->my_residual[1]*f->my_residual[1]; // 两维一起
+//             //  vision_sum += f->my_residual.squaredNorm(); // 两维一起
+//             vision_count += 2; // 每个视觉因子贡献两个观测
+//         }
+//     }
+//     else
+//     {
+//         for (auto* f : v_factors) 
+//         {
+//             vision_sum += f->my_residual[0]*f->my_residual[0]+f->my_residual[1]*f->my_residual[1]; // 两维一起
+//             vision_count += 2; // 每个视觉因子贡献两个观测
+//         }
+//     }
+
+//     // 方差分量估计
+//     // double sigma2_psr = psr_sum / (psr_count-r_g);
+//     // double sigma2_dopp = dopp_sum / (dopp_count-r_g);
+//     // int n_g = (psr_count+dopp_count);//-r_g
+//     int n_p = psr_count;
+//     int n_d = dopp_count;
+//     int n_v =  (vision_count);//-r_v
+//     if (n_p < 4 || n_d < 4 || n_v < 10)
+//     return;
+//     double sigma2_psr = (psr_sum )/n_p;
+//     double sigma2_dopp = dopp_sum/n_d;
+//     double sigma2_vision = vision_sum /n_v;
+//     // 避免方差过小
+//     sigma2_psr = std::max(sigma2_psr, 1e-8);
+//     sigma2_dopp = std::max(sigma2_dopp, 1e-8);
+//     sigma2_vision = std::max(sigma2_vision, 1e-8);
+    
+//     double rou = (gnss_factors[0]->my_pr_weight)/(FOCAL_LENGTH / 1.5);
+//     std::cout << "GNSS伪距精度:" << 1 / (gnss_factors[0]->my_pr_weight) << std::endl;
+//     std::cout << "Camera精度:" << 1 / (FOCAL_LENGTH / 1.5) << std::endl;
+//     std::cout << "HVCE估计前的权比:(psr/Camera)" << rou << std::endl;
+
+//     // ProjectionFactor::sqrt_info =  (FOCAL_LENGTH / 1.5) * std::sqrt(sigma2_gnss / sigma2_vision) * Matrix2d::Identity();
+//     // ProjectionTdFactor::sqrt_info =  (FOCAL_LENGTH / 1.5) * std::sqrt(sigma2_gnss / sigma2_vision) * Matrix2d::Identity();
+//     double psr_ratio = std::sqrt(sigma2_vision / sigma2_psr);
+//     double dopp_ratio = std::sqrt(sigma2_vision / sigma2_dopp);
+//     // 限制权重变化的幅度，防止震荡
+//     psr_ratio = std::max(0.1, std::min(psr_ratio, 10.0));
+//     dopp_ratio = std::max(0.1, std::min(dopp_ratio, 10.0));
+//     if((psr_ratio>0.9&&psr_ratio<1.1)&&(dopp_ratio>0.9&&dopp_ratio<1.1))
+//         break;
+//     GnssPsrDoppFactor::relative_sqrt_info *= psr_ratio;
+//     GnssPsrDoppFactor::DOPP_RATIO *= dopp_ratio;
+
+//     rou = (gnss_factors[0]->my_pr_weight)/(FOCAL_LENGTH / 1.5) / psr_ratio;
+//     std::cout << "HVCE更新后的权比:(psr/Camera)" << rou << std::endl;
+//     // std::cout << "更新后Camera精度:" << 1 / (FOCAL_LENGTH / 1.5) * std::sqrt(sigma2_gnss / sigma2_vision) << std::endl;
+
+//     // std::cout << "HVCE估计结果:" << std::endl;
+//     // std::cout << "伪距方差: " << sigma2_psr << std::endl;
+//     // std::cout << "多普勒方差: " << sigma2_dopp << std::endl;
+//     std::cout << "GNSS方差: " << sigma2_psr <<"   多余观测数为"<< n_p<<std::endl;
+//     std::cout << "视觉方差: " << sigma2_vision <<"   多余观测数为"<< n_v << std::endl;
+//     }
+// }
+
 //实现赫尔默特方差分量估计
 void Estimator::HVCE(ceres::Problem &problem,std::vector<GnssPsrDoppFactor*> gnss_factors,
     std::vector<ProjectionTdFactor*> vtd_factors, std::vector<ProjectionFactor*> v_factors,
@@ -873,18 +976,19 @@ void Estimator::HVCE(ceres::Problem &problem,std::vector<GnssPsrDoppFactor*> gns
     // options.use_explicit_schur_complement = true;
     // options.minimizer_progress_to_stdout = true;
     options.use_nonmonotonic_steps = true; // 使用非单调步长
-    if (marginalization_flag == MARGIN_OLD)
-    {
-        options.max_solver_time_in_seconds = SOLVER_TIME * 4.0 / 5.0;
-    }
-    else
-    {
-        options.max_solver_time_in_seconds = SOLVER_TIME; // 控制求解时长
-    }
+    options.max_num_iterations = 8;
     TicToc t_solver;
     ceres::Solver::Summary summary;
+    int hvce_iterations = 5;
+    for (int k = 0; k < hvce_iterations; ++k)
+   { 
     ceres::Solve(options, &problem, &summary); // 运行优化
 
+    double total_cost = 0.0;
+    // std::vector<double> residuals;
+    ceres::Problem::EvaluateOptions eval_opts;
+    // 如果想省时间，可以只 Evaluate 残差，不计算雅可比(虽然ceres接口不一定支持只算残差不更雅可比，但开销主要在Evaluate函数体)
+    problem.Evaluate(eval_opts, &total_cost, nullptr, nullptr, nullptr); 
     // 分组统计
     double psr_sum = 0.0, dopp_sum = 0.0, vision_sum = 0.0;
     int psr_count = 0, dopp_count = 0, vision_count = 0;
@@ -916,33 +1020,41 @@ void Estimator::HVCE(ceres::Problem &problem,std::vector<GnssPsrDoppFactor*> gns
     }
 
     // 方差分量估计
-    // double sigma2_psr = psr_sum / (psr_count-r_g);
-    // double sigma2_dopp = dopp_sum / (dopp_count-r_g);
-    int n_g = (psr_count+dopp_count-r_g);
-    int n_v =  (vision_count-r_v);
-    if (n_g < 0 || n_v < 0)
+    int n_g = (psr_count+dopp_count-r_g);//-r_g
+    int n_v =  (vision_count-r_v);//-r_v
+    if (n_g < 10 || n_v < 10)
     return;
-    double sigma2_gnss = (psr_sum + 25 * dopp_sum)/n_g;
+    double sigma2_gnss = (psr_sum +dopp_sum )/n_g;
     double sigma2_vision = vision_sum /n_v;
-
+    // 避免方差过小
+    sigma2_gnss = std::max(sigma2_gnss, 1e-8);
+    sigma2_vision = std::max(sigma2_vision, 1e-8);
+    
     double rou = (gnss_factors[0]->my_pr_weight)/(FOCAL_LENGTH / 1.5);
     std::cout << "GNSS伪距精度:" << 1 / (gnss_factors[0]->my_pr_weight) << std::endl;
     std::cout << "Camera精度:" << 1 / (FOCAL_LENGTH / 1.5) << std::endl;
-    std::cout << "HVCE估计前的权比:(GNSS/Camera)" << rou << std::endl;
+    std::cout << "HVCE估计前的权比:(psr/Camera)" << rou << std::endl;
 
     // ProjectionFactor::sqrt_info =  (FOCAL_LENGTH / 1.5) * std::sqrt(sigma2_gnss / sigma2_vision) * Matrix2d::Identity();
     // ProjectionTdFactor::sqrt_info =  (FOCAL_LENGTH / 1.5) * std::sqrt(sigma2_gnss / sigma2_vision) * Matrix2d::Identity();
-    GnssPsrDoppFactor::relative_sqrt_info = 10 * std::sqrt(sigma2_vision / sigma2_gnss) ;
+    double gnss_ratio = std::sqrt(sigma2_vision / sigma2_gnss);
+    // 限制权重变化的幅度，防止震荡
+    gnss_ratio = std::max(0.1, std::min(gnss_ratio, 10.0));
+    if(gnss_ratio>0.9&&gnss_ratio<1.1)
+        break;
+    GnssPsrDoppFactor::relative_sqrt_info *= gnss_ratio;
+    GnssPsrDoppFactor::DOPP_RATIO *= gnss_ratio;
 
-    rou = (gnss_factors[0]->my_pr_weight)/(FOCAL_LENGTH / 1.5) / std::sqrt(sigma2_gnss / sigma2_vision);
-    std::cout << "HVCE更新后的权比:(GNSS/Camera)" << rou << std::endl;
+    rou = (gnss_factors[0]->my_pr_weight)/(FOCAL_LENGTH / 1.5) / gnss_ratio;
+    std::cout << "HVCE更新后的权比:(psr/Camera)" << rou << std::endl;
     // std::cout << "更新后Camera精度:" << 1 / (FOCAL_LENGTH / 1.5) * std::sqrt(sigma2_gnss / sigma2_vision) << std::endl;
 
     // std::cout << "HVCE估计结果:" << std::endl;
     // std::cout << "伪距方差: " << sigma2_psr << std::endl;
     // std::cout << "多普勒方差: " << sigma2_dopp << std::endl;
-    std::cout << "GNSS方差: " << sigma2_gnss <<"   多余观测数为"<< n_g <<std::endl;
+    std::cout << "GNSS方差: " << sigma2_gnss <<"   多余观测数为"<< n_g<<std::endl;
     std::cout << "视觉方差: " << sigma2_vision <<"   多余观测数为"<< n_v << std::endl;
+    }
 }
 
 void Estimator::optimization()
@@ -1173,6 +1285,7 @@ void Estimator::optimization()
         ProjectionFactor::sqrt_info = FOCAL_LENGTH / 1.5 * Matrix2d::Identity();
         ProjectionTdFactor::sqrt_info = FOCAL_LENGTH / 1.5 * Matrix2d::Identity();
         GnssPsrDoppFactor::relative_sqrt_info = 10;
+        GnssPsrDoppFactor::DOPP_RATIO = 50;
         HVCE(problem,gnss_factors,vtd_factors,v_factors,r_g,r_v);
     }
 
@@ -1182,7 +1295,7 @@ void Estimator::optimization()
     options.trust_region_strategy_type = ceres::DOGLEG; // 选择置信域策略
     options.max_num_iterations = NUM_ITERATIONS;        // 设置最大迭代次数
     // options.use_explicit_schur_complement = true;
-    //  options.minimizer_progress_to_stdout = true;
+    // options.minimizer_progress_to_stdout = true;
     options.use_nonmonotonic_steps = true; // 使用非单调步长
     if (marginalization_flag == MARGIN_OLD)
         options.max_solver_time_in_seconds = SOLVER_TIME * 4.0 / 5.0;

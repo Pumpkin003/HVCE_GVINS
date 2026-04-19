@@ -8,8 +8,6 @@
 #include <gnss_comm/gnss_constant.hpp>
 #include <gnss_comm/gnss_utility.hpp>
 
-#define PSR_TO_DOPP_RATIO                   5
-
 using namespace gnss_comm;
 
 /* 
@@ -31,6 +29,7 @@ class GnssPsrDoppFactor : public ceres::SizedCostFunction<2, 7, 9, 7, 9, 1, 1, 1
         mutable Eigen::Vector2d my_residual;
         mutable double my_pr_weight;
         mutable double my_dp_weight;
+        static double DOPP_RATIO;
         GnssPsrDoppFactor() = delete;
         GnssPsrDoppFactor(const ObsPtr &_obs, const EphemBasePtr &_ephem, std::vector<double> &_iono_paras, 
             const double _ratio);
